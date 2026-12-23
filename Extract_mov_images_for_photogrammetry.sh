@@ -3,13 +3,13 @@
 # Zach Fine (zach@zachfine.com) - 6/3/2020
 
 #construct something like this:
-#ffmpeg -i /Volumes/drive/Avid\ MediaFiles/MXF/20200220_Ep206_Day_006_Drone_mxf_video/10pt6_V1_Plates_1SER26p370cd160-b8c0-f823023cb947V.mxf -filter:v "crop=in_w:in_h*9/10:0:in_h*.3/10" -r .2 DJI_002_%04d.png
+#ffmpeg -i /Volumes/drive/Avid\ MediaFiles/MXF/drone_footage/drone_clip_001.mxf -filter:v "crop=in_w:in_h*9/10:0:in_h*.3/10" -r .2 DJI_002_%04d.png
 
 
-if [ -x "/usr/local/bin/ffmpeg" ]; then
+if command -v ffmpeg >/dev/null 2>&1; then
 	echo "ffmpeg is installed and ready to go."
 else
-	echo "ffmpeg is not found at \"/usr/locall/bin/ffmpeg\". Please install it using homebrew."
+	echo "ffmpeg is not found on your PATH. Please install it using homebrew (brew install ffmpeg)."
 	exit 1
 fi
 
@@ -46,12 +46,13 @@ echo
 
 VIDEO_FILTER="crop=in_w:in_h*9/10:0:in_h*.3/10"
 echo "Enter the video filter string -- the default was used on a production to crop the bottom of some DJI drone footage\n\
-to remove burn-ins and is offered as an example. See the ffmpeg documentation to learn how to set up your own video filter [$VIDEO_FILTER]: "
+to remove burn-ins and is offered as an example. See the ffmpeg documentation to learn how to set up your own video filter [$VIDEO_FILTER] (n for 'no filter'): "
 read -p "> " newVIDEO_FILTER
 [ -n "$newVIDEO_FILTER" ] && VIDEO_FILTER=$newVIDEO_FILTER
-echo "* using  \"$VIDEO_FILTER\"."
+[ "$VIDEO_FILTER" = "n" ] && echo "* no filter." || echo "* using  \"$VIDEO_FILTER\"."
 echo
 
+[ "$VIDEO_FILTER" = "n" ] && VIDEO_FILTER="" || VIDEO_FILTER="-filter:v \"${VIDEO_FILTER}\""
 
 
 echo "Enter the output directory path, followed by [ENTER]:"
@@ -81,7 +82,7 @@ for foo in "$INPUTDIR/"*"$EXTENSION";
 			FILENAME=`basename "$foo"`
 			BASEFILENAME=${FILENAME%$EXTENSION}
 			echo "BASEFILENAME is $BASEFILENAME"
-			runcmd="time ffmpeg -i \"${foo}\" -filter:v "${VIDEO_FILTER}" -r ${newFRAMES_PER_SECOND} \"$OUTPUTDIR/${BASEFILENAME}%04d.png\""
+			runcmd="time ffmpeg -i \"${foo}\" "${VIDEO_FILTER}" -r ${FRAMES_PER_SECOND} \"$OUTPUTDIR/${BASEFILENAME}%04d.png\""
 
 			echo "running:  ${runcmd}"
 
