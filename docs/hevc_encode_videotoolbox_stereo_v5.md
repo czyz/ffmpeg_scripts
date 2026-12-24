@@ -119,3 +119,18 @@ to reopen the settings menu so you can raise the bitrate and try again.
 - Start it with its path (`./hevc_encode_videotoolbox_stereo_v5.sh`) rather
   than `sh script`: the settings menu restarts the script by name and needs to
   be able to find it.
+
+## Testing status
+
+Tested on an Apple silicon Mac with Homebrew ffmpeg 8.1: the VideoToolbox
+encoder, the software (`libx265`) path, the settings menu, the VMAF check, and
+the encoder-selection logic (detecting several encoders, asking which to use,
+explicit `-E`, and the "no hardware" warning and prompts).
+
+**Not tested:**
+
+- NVIDIA NVENC, Intel Quick Sync and AMD AMF encoding on real hardware. Their
+  selection logic was tried only with a stand-in encoder
+- Linux and Windows
+- Intel Macs with and without a hardware HEVC encoder (the "no hardware" path
+  was simulated, not run on one)

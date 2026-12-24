@@ -23,6 +23,7 @@ Options:
                 Only valid with -b 175, 185, 365 or 440.
   -A            Write OP-Atom MXF instead of MOV (UNTESTED in Media Composer).
                 See "OP-Atom" below.
+  -X            With -A, don't use bmx even if it is installed
   -2            Audio: stereo mix of the first audio track (default for MOV)
   -m            Audio: keep every channel of every audio track (default for -A)
   -R rate       Edit rate for audio-only inputs with -A (default: 23.976).
@@ -35,12 +36,16 @@ MOV output: <name>-dnxhd<mbps>.mov, e.g. clip-dnxhd115.mov. Video is scaled
 and padded to 1920x1080. Inputs with no video are skipped (use -A for those).
 
 OP-Atom (-A): one stream per file, and audio must be mono, so each input gets
-a folder <name>-dnxhd<mbps>-opatom/ holding <name>_V1.mxf (video, if any) and
-<name>_A1.mxf, <name>_A2.mxf, ... (one per audio channel: a 5.1 track gives
+a folder <name>-dnxhd<mbps>-opatom/ holding <name>_v1.mxf (video, if any) and
+<name>_a1.mxf, <name>_a2.mxf, ... (one per audio channel: a 5.1 track gives
 six files). Audio-only inputs (e.g. WAV) give just the audio files. Every file
 gets the clip name and the source's start timecode (or a WAV's BWF time
-reference), but ffmpeg cannot link them into one clip, so Media Composer is
-likely to show them as separate clips to sync (e.g. AutoSync by timecode).
+reference).
+If the bmx tools (bmxtranswrap and raw2bmx) are on your PATH, the files also
+share one clip ID, so Media Composer can link them into one clip. Get bmx from
+https://github.com/bbc/bmx/releases. Without bmx, ffmpeg cannot link them, so
+Media Composer is likely to show separate clips to sync (e.g. AutoSync by
+timecode), and the files are named <name>_V1.mxf, <name>_A1.mxf, ...
 
 Examples:
   dnxhd_converter.sh clip.mov                     # DNxHD 115 MOV
@@ -56,6 +61,7 @@ OUTPUTDIR=""
 BITRATE="115"
 TEN_BIT=false
 OPATOM=false
+NO_BMX=false
 AUDIO_MODE=""        # stereo | keep ("" = default for the output type)
 AUDIO_ONLY_RATE="23.976"
 while [ $# -gt 0 ]; do
@@ -66,6 +72,7 @@ while [ $# -gt 0 ]; do
 			BITRATE="${2%[Mm]}"; shift 2 ;;
 		-10) TEN_BIT=true; shift ;;
 		-A) OPATOM=true; shift ;;
+		-X) NO_BMX=true; shift ;;
 		-2) AUDIO_MODE="stereo"; shift ;;
 		-m) AUDIO_MODE="keep"; shift ;;
 		-R)
@@ -99,6 +106,20 @@ fi
 if [ "$OPATOM" = true ] && ! ffmpeg -hide_banner -muxers 2>/dev/null | grep -q " mxf_opatom "; then
 	echo "This ffmpeg build cannot write OP-Atom MXF (no mxf_opatom muxer), so -A is unavailable."
 	exit 1
+fi
+
+# bmx (bbc/bmx) is optional: with it, -A files share one clip ID so Media Composer can link them
+USE_BMX=""
+if [ "$OPATOM" = true ]; then
+	if [ "$NO_BMX" = true ]; then
+		echo "Note: -X given, so bmx will not be used; the OP-Atom files will not be linked to each other."
+	elif command -v bmxtranswrap >/dev/null 2>&1 && command -v raw2bmx >/dev/null 2>&1; then
+		USE_BMX=1
+	else
+		echo "Note: bmx (bmxtranswrap and raw2bmx) was not found on your PATH, so the OP-Atom files will not be"
+		echo "      linked to each other. For linked clips, install bmx: https://github.com/bbc/bmx/releases"
+		echo "      (see docs/dnxhd_converter.md for steps)."
+	fi
 fi
 
 case " $DNXHD_BITRATES " in
@@ -149,8 +170,51 @@ bwf_timecode() {
 	}'
 }
 
-# Writes the OP-Atom files for one input. Uses globals set in the main loop.
-encode_opatom() {
+BMX_TMP=""
+trap '[ -n "$BMX_TMP" ] && rm -rf "$BMX_TMP"' EXIT
+trap 'exit 130' INT TERM
+
+# OP-Atom with bmx: ffmpeg writes one temporary MXF (or, for audio-only inputs, temporary WAV
+# files) and bmx splits it into Avid-style OP-Atom files that share one material package ID.
+# Uses globals set in the main loop. Returns non-zero if anything fails.
+encode_opatom_bmx() {
+	BMX_TMP=$(mktemp -d "${TMPDIR:-/tmp}/dnxhd_opatom.XXXXXX") || return 1
+	rm -f "${OUTFOLDER}/${STEM}_"*.mxf
+	if [ -n "$VIDX" ]; then
+		set -- -y -i "$INPUTFILE" -map "0:$VIDX" -vf "$VFILTER" -c:v dnxhd -b:v "${BITRATE}M" -pix_fmt "$PIX_FMT" $COLOR_ARGS
+		if [ -n "$AUDIO_STREAMS" ]; then
+			if [ "$AUDIO_MODE" = "stereo" ]; then
+				set -- "$@" -map "0:a:0" -ac 2
+			else
+				for stream in $AUDIO_STREAMS; do set -- "$@" -map "0:${stream%,*}"; done
+			fi
+			set -- "$@" -c:a pcm_s24le -ar 48000
+		fi
+		set -- "$@" ${TC:+-timecode "$TC"} -f mxf "$BMX_TMP/source.mxf"
+		ffmpeg "$@" || { rm -rf "$BMX_TMP"; return 1; }
+		bmxtranswrap -t avid -o "${OUTFOLDER}/${STEM}" --clip "$STEM" "$BMX_TMP/source.mxf" >"$BMX_TMP/bmx.log" 2>&1 \
+			|| { tail -n 5 "$BMX_TMP/bmx.log"; rm -rf "$BMX_TMP"; return 1; }
+	else
+		# Audio-only: one temporary WAV per audio track, then raw2bmx makes the MXFs
+		set --
+		k=0
+		for stream in $AUDIO_STREAMS; do
+			k=$((k + 1))
+			[ "$AUDIO_MODE" = "stereo" ] && [ "$k" -gt 1 ] && break
+			if [ "$AUDIO_MODE" = "stereo" ]; then chan="-ac 2"; else chan=""; fi
+			ffmpeg -nostdin -v error -y -i "$INPUTFILE" -map "0:${stream%,*}" -c:a pcm_s24le -ar 48000 $chan -rf64 auto -f wav "$BMX_TMP/audio$k.wav" \
+				|| { rm -rf "$BMX_TMP"; return 1; }
+			set -- "$@" --wave "$BMX_TMP/audio$k.wav"
+		done
+		raw2bmx -t avid -f "$EDIT_RATE" ${TC:+-y "$TC"} -o "${OUTFOLDER}/${STEM}" --clip "$STEM" "$@" >"$BMX_TMP/bmx.log" 2>&1 \
+			|| { tail -n 5 "$BMX_TMP/bmx.log"; rm -rf "$BMX_TMP"; return 1; }
+	fi
+	rm -rf "$BMX_TMP"
+	return 0
+}
+
+# Writes the OP-Atom files with ffmpeg alone (not linked to each other)
+encode_opatom_ffmpeg() {
 	set -- -y -i "$INPUTFILE"
 	if [ -n "$VIDX" ]; then
 		set -- "$@" -map "0:$VIDX" -vf "$VFILTER" -c:v dnxhd -b:v "${BITRATE}M" -pix_fmt "$PIX_FMT" $COLOR_ARGS \
@@ -259,8 +323,16 @@ for INPUTFILE in "$@"; do
 	else
 		WHAT="audio only"
 	fi
-	echo "Converting: $INPUTFILE -> $OUTFOLDER/ (OP-Atom, ${WHAT}, ${AUDIO_MODE} audio, edit rate ${EDIT_RATE}, timecode ${TC:-none})"
-	encode_opatom || { echo "Failed: $INPUTFILE"; exit 1; }
+	echo "Converting: $INPUTFILE -> $OUTFOLDER/ (OP-Atom${USE_BMX:+ via bmx}, ${WHAT}, ${AUDIO_MODE} audio, edit rate ${EDIT_RATE}, timecode ${TC:-none})"
+	if [ -n "$USE_BMX" ]; then
+		if ! encode_opatom_bmx; then
+			echo "Warning: the bmx step failed for $INPUTFILE; writing unlinked ffmpeg-only OP-Atom files instead."
+			rm -f "${OUTFOLDER}/${STEM}_"*.mxf
+			encode_opatom_ffmpeg || { echo "Failed: $INPUTFILE"; exit 1; }
+		fi
+	else
+		encode_opatom_ffmpeg || { echo "Failed: $INPUTFILE"; exit 1; }
+	fi
 done
 
 echo "Done."

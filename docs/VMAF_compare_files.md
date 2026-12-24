@@ -71,3 +71,11 @@ skipped, since they would score meaninglessly well. Sampling stays within the
 
 These are rules of thumb, and a score depends on the content. Use them to
 compare bitrates or settings against each other.
+
+## Testing status
+
+Tested on an Apple silicon Mac with Homebrew ffmpeg 8.1 (which includes
+`libvmaf`), including its use by `hevc_encode_videotoolbox_stereo_v5.sh`, the
+missing-`libvmaf` message, and both stills and segments modes. Not tested on
+Linux or Windows, or with ffmpeg builds that keep the VMAF model file in
+unusual places (use `VMAF_MODEL` for those).

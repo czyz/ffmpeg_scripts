@@ -12,4 +12,4 @@ Click a script's documentation link for usage, options and requirements.
 | [`mkv_rematch_audio.py`](mkv_rematch_audio.py) | Finds and fixes MKV files whose audio was swapped between episodes | [docs](docs/mkv_rematch_audio.md) |
 | [`VMAF_compare_files.sh`](VMAF_compare_files.sh) | Scores how closely an encoded video matches its source (VMAF) at sampled moments | [docs](docs/VMAF_compare_files.md) |
 
-Most scripts need `ffmpeg` on your `PATH` (for example `brew install ffmpeg` on macOS).
+Most scripts need `ffmpeg` on your `PATH` (for example `brew install ffmpeg` on macOS). The scripts have been tried on macOS only. The docs for the HEVC encoder, VMAF and DNxHD scripts have a "Testing status" section listing what has and has not been tested.
