@@ -24,6 +24,12 @@ Options:
   -A            Write OP-Atom MXF instead of MOV (UNTESTED in Media Composer).
                 See "OP-Atom" below.
   -X            With -A, don't use bmx even if it is installed
+  -F            With -A, also write <name>.aaf in each output folder: one
+                master clip linking the video and audio files, to import into
+                a Media Composer bin (UNTESTED in Media Composer). Needs the
+                pyaaf2 Python library; if it is missing you are offered
+                to install it (or run --setup-aaf)
+  --setup-aaf   Install pyaaf2 into a private Python environment for -F, then exit
   -2            Audio: stereo mix of the first audio track (default for MOV)
   -m            Audio: keep every channel of every audio track (default for -A)
   -R rate       Edit rate for audio-only inputs with -A (default: 23.976).
@@ -52,9 +58,59 @@ Examples:
   dnxhd_converter.sh -b 36 clip.mov               # DNxHD 36 proxy
   dnxhd_converter.sh -b 175 -10 clip.mov          # 10-bit DNxHD 175X
   dnxhd_converter.sh -A clip.mov                  # OP-Atom MXF files
+  dnxhd_converter.sh -A -F clip.mov               # OP-Atom MXF files plus clip.aaf
   dnxhd_converter.sh -A -R 25 sound_roll_01.wav   # audio-only OP-Atom, 25 fps
   dnxhd_converter.sh -o ./dailies clip1.mov clip2.mov
 EOF
+}
+
+# Private Python environment that --setup-aaf creates for pyaaf2 (used by -F)
+AAF_VENV="${XDG_DATA_HOME:-$HOME/.local/share}/ffmpeg_scripts/pyaaf2-venv"
+
+# Prints the first Python that can import pyaaf2: $AAF_PYTHON, the --setup-aaf
+# environment, then python3. Returns non-zero if there is none.
+find_aaf_python() {
+	for py in ${AAF_PYTHON:+"$AAF_PYTHON"} "$AAF_VENV/bin/python" python3; do
+		if command -v "$py" >/dev/null 2>&1 && "$py" -c "import aaf2" >/dev/null 2>&1; then
+			command -v "$py"
+			return 0
+		fi
+		[ -n "$AAF_PYTHON" ] && [ "$py" = "$AAF_PYTHON" ] && return 1
+	done
+	return 1
+}
+
+aaf_help() {
+	cat <<EOF
+-F needs the pyaaf2 Python library (https://github.com/markreidvfx/pyaaf2).
+The easiest way to get it is to run, once:
+
+    $0 --setup-aaf
+
+which makes a private Python environment in
+    $AAF_VENV
+and installs pyaaf2 there (needs python3 and an internet connection).
+Or point AAF_PYTHON at a Python that already has it, e.g.
+    AAF_PYTHON=/path/to/venv/bin/python $0 -A -F clip.mov
+EOF
+}
+
+setup_aaf() {
+	if ! command -v python3 >/dev/null 2>&1; then
+		echo "python3 is not found on your PATH. Install Python 3 first (e.g. brew install python), then run --setup-aaf again."
+		return 1
+	fi
+	echo "Creating a Python environment for pyaaf2 in: $AAF_VENV"
+	mkdir -p "$(dirname "$AAF_VENV")" && python3 -m venv "$AAF_VENV" \
+		|| { echo "Could not create the Python environment."; return 1; }
+	"$AAF_VENV/bin/python" -m pip install --quiet --disable-pip-version-check --upgrade pyaaf2 \
+		|| { echo "Installing pyaaf2 failed (check your internet connection)."; return 1; }
+	if "$AAF_VENV/bin/python" -c "import aaf2" >/dev/null 2>&1; then
+		echo "pyaaf2 is installed. You can now use -F with -A."
+		return 0
+	fi
+	echo "pyaaf2 was installed but cannot be imported; see the messages above."
+	return 1
 }
 
 OUTPUTDIR=""
@@ -62,6 +118,7 @@ BITRATE="115"
 TEN_BIT=false
 OPATOM=false
 NO_BMX=false
+WRITE_AAF=false
 AUDIO_MODE=""        # stereo | keep ("" = default for the output type)
 AUDIO_ONLY_RATE="23.976"
 while [ $# -gt 0 ]; do
@@ -73,6 +130,8 @@ while [ $# -gt 0 ]; do
 		-10) TEN_BIT=true; shift ;;
 		-A) OPATOM=true; shift ;;
 		-X) NO_BMX=true; shift ;;
+		-F) WRITE_AAF=true; shift ;;
+		--setup-aaf) setup_aaf; exit $? ;;
 		-2) AUDIO_MODE="stereo"; shift ;;
 		-m) AUDIO_MODE="keep"; shift ;;
 		-R)
@@ -119,6 +178,44 @@ if [ "$OPATOM" = true ]; then
 		echo "Note: bmx (bmxtranswrap and raw2bmx) was not found on your PATH, so the OP-Atom files will not be"
 		echo "      linked to each other. For linked clips, install bmx: https://github.com/bbc/bmx/releases"
 		echo "      (see docs/dnxhd_converter.md for steps)."
+	fi
+fi
+
+AAF_PY=""
+if [ "$WRITE_AAF" = true ]; then
+	if [ "$OPATOM" = false ]; then
+		echo "-F (write AAF) only works with -A (OP-Atom MXF output)."
+		exit 1
+	fi
+	if ! AAF_PY=$(find_aaf_python); then
+		if [ -n "$AAF_PYTHON" ]; then
+			echo "AAF_PYTHON is set to \"$AAF_PYTHON\", but that Python cannot import pyaaf2 (aaf2)."
+			echo
+			aaf_help
+			exit 1
+		fi
+		# Offer to set it up now when someone is at the keyboard
+		if [ -t 0 ] && [ -t 1 ]; then
+			echo "-F needs the pyaaf2 Python library (https://github.com/markreidvfx/pyaaf2), which is not installed."
+			echo "It can be installed into a private Python environment in:"
+			echo "    $AAF_VENV"
+			printf "Install pyaaf2 there now? (needs python3 and an internet connection) [y/N]: "
+			read -r answer
+			case "$answer" in
+				[Yy]*)
+					setup_aaf && AAF_PY=$(find_aaf_python) || { echo; aaf_help; exit 1; }
+					;;
+				*)
+					echo "OK, not installing. Nothing was converted."
+					echo
+					aaf_help
+					exit 1
+					;;
+			esac
+		else
+			aaf_help
+			exit 1
+		fi
 	fi
 fi
 
@@ -250,6 +347,77 @@ encode_opatom_ffmpeg() {
 	ffmpeg "$@"
 }
 
+# Writes <OUTFOLDER>/<STEM>.aaf with one master clip that references this input's
+# MXF files (video first, then audio in order). Uses globals set in the main loop.
+write_aaf() {
+	# Globs return the names as stored on disk (bmx writes _v1/_a1, ffmpeg-only _V1/_A1)
+	set --
+	for f in "${OUTFOLDER}/${STEM}"_[vV]1.mxf; do
+		[ -f "$f" ] && { set -- "$f"; break; }
+	done
+	k=1
+	while :; do
+		found=""
+		for f in "${OUTFOLDER}/${STEM}"_[aA]$k.mxf; do
+			[ -f "$f" ] && { found="$f"; break; }
+		done
+		[ -z "$found" ] && break
+		set -- "$@" "$found"
+		k=$((k + 1))
+	done
+	[ $# -eq 0 ] && return 1
+	"$AAF_PY" - "${OUTFOLDER}/${STEM}.aaf" "$STEM" "$@" <<'PY'
+import os
+import sys
+import aaf2
+
+out_path, clip_name, mxf_paths = sys.argv[1], sys.argv[2], sys.argv[3:]
+
+with aaf2.open(out_path, "w") as f:
+    file_sources = []
+    for path in mxf_paths:
+        path = os.path.abspath(path)
+        mobs = f.content.link_external_mxf(path)
+        for mob in mobs:
+            if isinstance(mob, aaf2.mobs.SourceMob) and isinstance(mob.descriptor, aaf2.essence.FileDescriptor):
+                file_sources.append(mob)
+                # Record where the file is (pyaaf2 does not always add this)
+                if not list(mob.descriptor["Locator"].value or []):
+                    loc = f.create.NetworkLocator()
+                    loc["URLString"].value = "file://" + path
+                    mob.descriptor["Locator"].append(loc)
+
+    def essence_slot(mob):
+        for slot in mob.slots:
+            if slot.media_kind in ("Picture", "Sound"):
+                return slot
+        return None
+
+    masters = [m for m in f.content.mobs if isinstance(m, aaf2.mobs.MasterMob)]
+    master_tracks = [s for m in masters for s in m.slots if s.media_kind in ("Picture", "Sound")]
+    if len(masters) == 1 and len(master_tracks) == len(file_sources):
+        # bmx files share one material package, which already lists every track
+        master = masters[0]
+        master.name = clip_name
+    else:
+        # ffmpeg-only files each have their own material package; replace them with one
+        for m in masters:
+            f.content.mobs.pop(m.mob_id)
+        master = f.create.MasterMob(clip_name)
+        f.content.mobs.append(master)
+        for src in file_sources:
+            slot = essence_slot(src)
+            if slot is None:
+                continue
+            track = master.create_timeline_slot(slot.edit_rate)
+            track.segment = src.create_source_clip(slot_id=slot.slot_id, length=slot.segment.length, media_kind=slot.media_kind)
+
+    kinds = [s.media_kind for s in master.slots if s.media_kind in ("Picture", "Sound")]
+    print("  AAF: %s (master clip '%s': %d video, %d audio track(s))" % (
+        out_path, clip_name, kinds.count("Picture"), kinds.count("Sound")))
+PY
+}
+
 # Process each input file
 for INPUTFILE in "$@"; do
 	if [ ! -f "$INPUTFILE" ]; then
@@ -332,6 +500,9 @@ for INPUTFILE in "$@"; do
 		fi
 	else
 		encode_opatom_ffmpeg || { echo "Failed: $INPUTFILE"; exit 1; }
+	fi
+	if [ "$WRITE_AAF" = true ]; then
+		write_aaf || echo "Warning: could not write the AAF for $INPUTFILE (the MXF files are fine)."
 	fi
 done
 

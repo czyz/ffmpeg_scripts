@@ -16,6 +16,9 @@ such as production sound WAVs.
 - Optional, for `-A` only: the [bmx](https://github.com/bbc/bmx) tools
   (`bmxtranswrap` and `raw2bmx`), which make the OP-Atom files link together
   as one clip in Media Composer. See [Installing bmx](#installing-bmx).
+- Optional, for `-F` only: Python 3 and the
+  [pyaaf2](https://github.com/markreidvfx/pyaaf2) library, which writes AAF
+  files. See [Setting up pyaaf2](#setting-up-pyaaf2).
 
 The script checks for these at startup and stops with a message if one is
 missing. Run it with `-h`, or with no arguments, for the help text.
@@ -32,6 +35,8 @@ missing. Run it with `-h`, or with no arguments, for the help text.
 | `-10` | 10-bit instead of 8-bit (DNxHD 175X, 185X, 365X, 440X). Only with `-b` 175, 185, 365 or 440 |
 | `-A` | Write OP-Atom MXF instead of MOV (untested in Media Composer, see below) |
 | `-X` | With `-A`, don't use bmx even if it is installed |
+| `-F` | With `-A`, also write an AAF with one master clip for each input (see below) |
+| `--setup-aaf` | Install pyaaf2 for `-F` into a private Python environment, then exit |
 | `-2` | Audio: stereo mix of the first audio track (the default for MOV) |
 | `-m` | Audio: keep every channel of every audio track (the default for `-A`) |
 | `-R rate` | Edit rate for audio-only inputs with `-A`: 23.976 (default), 24, 25, 29.97, 30, 50, 59.94 or 60 |
@@ -49,6 +54,7 @@ Examples:
 ./dnxhd_converter.sh -b 36 -o ./proxies *.mov      # DNxHD 36 proxies
 ./dnxhd_converter.sh -b 175 -10 clip.mov           # 10-bit DNxHD 175X
 ./dnxhd_converter.sh -A clip.mov                   # OP-Atom MXF files
+./dnxhd_converter.sh -A -F clip.mov                # ...plus clip.aaf for a bin
 ./dnxhd_converter.sh -A -R 25 sound_roll_01.wav    # audio-only OP-Atom at 25 fps
 ```
 
@@ -128,6 +134,72 @@ bmx repository; it is a standard CMake build.
 a Unix shell, so use it from WSL (which would want the Linux build) or Git
 Bash with the Windows tools on your `PATH`; neither has been tried.
 
+### AAF files for bins (`-F`)
+
+> **Untested in Media Composer.** The AAFs have been read back with pyaaf2 to
+> check their contents, but not yet imported into Media Composer.
+
+With `-F`, each output folder also gets `<name>.aaf`, holding one master clip
+named after the source file that references the video and every audio file
+(V1, A1, A2, ...). Importing it into a bin should give you a ready-made clip
+instead of finding the media yourself. It works with both kinds of output:
+
+- **With bmx**, the files already share one clip ID, and the AAF uses that
+  same master clip
+- **Without bmx**, the files are separate clips, and the AAF is what joins
+  them: it makes one new master clip that points at each file
+
+Each file's location is also stored in the AAF (as the absolute path it was
+written to), but Media Composer normally finds media by its ID, not its path.
+
+A suggested way to bring the clips in (untested):
+
+1. Copy the `.mxf` files into a numbered folder in Media Composer's media
+   folder on a drive, for example `/Volumes/Media/Avid MediaFiles/MXF/101/`,
+   and let Media Composer scan them (it builds its media database there)
+2. Import the `.aaf` into a bin (File > Import, or drag it into the bin)
+
+If the AAF fails to write, the script warns and carries on; the MXF files are
+not affected.
+
+#### Setting up pyaaf2
+
+`-F` needs the pyaaf2 Python library. The script checks for it before it
+converts anything. If it is missing and you are running the script at a
+terminal, it asks whether to install it now (`[y/N]`); answer `y` and it sets
+pyaaf2 up and carries on with your conversion. If you answer no, or the script
+is not running at a terminal (for example from another program), it stops and
+prints these steps. You can also set it up ahead of time, once:
+
+```sh
+./dnxhd_converter.sh --setup-aaf
+```
+
+That creates a private Python environment in
+`~/.local/share/ffmpeg_scripts/pyaaf2-venv` and installs pyaaf2 into it. It
+needs `python3` (for example `brew install python`) and an internet
+connection. Nothing else on your system is changed, and you can remove it by
+deleting that folder.
+
+The script looks for pyaaf2 in this order:
+
+1. The Python named by the `AAF_PYTHON` environment variable, if set, for
+   example `AAF_PYTHON=~/venvs/aaf/bin/python ./dnxhd_converter.sh -A -F clip.mov`
+2. The environment made by `--setup-aaf`
+3. `python3` on your `PATH`, if it already has pyaaf2
+
+To do it by hand instead, make any virtual environment, install pyaaf2 into
+it, and point `AAF_PYTHON` at it:
+
+```sh
+python3 -m venv ~/venvs/aaf
+~/venvs/aaf/bin/pip install pyaaf2
+export AAF_PYTHON=~/venvs/aaf/bin/python
+```
+
+(A plain `pip install pyaaf2` is refused by Homebrew's Python and many Linux
+distributions, which is why a virtual environment is used.)
+
 ### Audio-only inputs
 
 WAV, AIFF, M4A and other audio files work with `-A` (cover art in audio files
@@ -156,13 +228,19 @@ checksums and the MXF tools:
 - That all files from one input share a clip ID when bmx is used, and that bmx
   does not change the picture
 - The fallback to ffmpeg-only files when a bmx step fails
+- `-F` with pyaaf2 1.7.1, with and without bmx: the AAF has one master clip
+  whose tracks point at the right files (checked by reading it back), for
+  video with stereo and 5.1 audio and for audio-only inputs; `--setup-aaf`; the
+  startup checks for pyaaf2 and `AAF_PYTHON`, including the offer to install
+  pyaaf2 when run at a terminal (answering yes and no); and the warning when the AAF
+  cannot be written
 
 **Not tested:**
 
-- **Importing the OP-Atom files into Media Composer**, with or without bmx.
-  This is the big one: whether it links the files into one clip, reads the
-  timecode and 5.1 audio as hoped, and accepts the audio-only files has not
-  been confirmed
+- **Importing the OP-Atom files or the AAFs into Media Composer**, with or
+  without bmx. This is the big one: whether it links the files into one clip,
+  reads the timecode and 5.1 audio as hoped, and accepts the audio-only files
+  has not been confirmed
 - Linux and Windows (including the bmx builds for them)
 - Frame rates of 50 and 59.94 fps, interlaced sources, and drop-frame timecode
 - Whether a WAV's start time converted at 23.976 fps matches what your
